@@ -1,0 +1,2 @@
+Place your original logo here as logo.svg (preferred) or logo.png.
+CMake embeds it automatically; the GUI draws it with original proportions.

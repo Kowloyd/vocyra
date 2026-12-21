@@ -1,0 +1,94 @@
+name: Build VOCYRA
+
+# Manual only: start it from the GitHub "Actions" tab -> "Build VOCYRA" -> "Run workflow".
+# (Automatic builds on push / pull request are intentionally disabled.)
+on:
+  workflow_dispatch:
+
+jobs:
+  macos:
+    name: macOS (Universal AU / VST3 / Standalone)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure (Xcode, arm64 + x86_64)
+        run: cmake -B build-mac -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+      - name: Build
+        run: cmake --build build-mac --config Release --parallel 4
+      - name: Check universal binaries
+        run: |
+          for b in AU/VOCYRA.component VST3/VOCYRA.vst3 Standalone/VOCYRA.app; do
+            bin=$(find "build-mac/Vocyra_artefacts/Release/$b/Contents/MacOS" -type f -maxdepth 1 | head -1)
+            echo "$b: $(lipo -archs "$bin")"
+            lipo -archs "$bin" | grep -q arm64 && lipo -archs "$bin" | grep -q x86_64
+          done
+      - name: Install + auval
+        run: |
+          A=build-mac/Vocyra_artefacts/Release
+          codesign --force --deep --sign - $A/AU/VOCYRA.component $A/VST3/VOCYRA.vst3
+          mkdir -p ~/Library/Audio/Plug-Ins/Components ~/Library/Audio/Plug-Ins/VST3
+          cp -R $A/AU/VOCYRA.component ~/Library/Audio/Plug-Ins/Components/
+          cp -R $A/VST3/VOCYRA.vst3 ~/Library/Audio/Plug-Ins/VST3/
+          killall -9 AudioComponentRegistrar || true
+          sleep 3
+          auval -v aumf Vcy1 Vcyr
+      - name: pluginval (VST3)
+        run: |
+          curl -L -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip
+          unzip -q pluginval.zip
+          ./pluginval.app/Contents/MacOS/pluginval --strictness-level 8 --skip-gui-tests --validate-in-process \
+            ~/Library/Audio/Plug-Ins/VST3/VOCYRA.vst3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VOCYRA-macOS
+          path: |
+            build-mac/Vocyra_artefacts/Release/AU
+            build-mac/Vocyra_artefacts/Release/VST3
+            build-mac/Vocyra_artefacts/Release/Standalone
+
+  windows:
+    name: Windows (VST3 / Standalone)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -B build -G "Visual Studio 17 2022" -A x64
+      - run: cmake --build build --config Release --parallel 4
+      - name: pluginval (VST3)
+        shell: bash
+        run: |
+          curl -L -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip
+          unzip -q pluginval.zip
+          ./pluginval.exe --strictness-level 8 --skip-gui-tests --validate-in-process \
+            build/Vocyra_artefacts/Release/VST3/VOCYRA.vst3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VOCYRA-Windows
+          path: |
+            build/Vocyra_artefacts/Release/VST3
+            build/Vocyra_artefacts/Release/Standalone
+
+  linux:
+    name: Linux (VST3 / LV2 / Standalone)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libjack-jackd2-dev libfreetype6-dev libx11-dev libxrandr-dev \
+            libxinerama-dev libxcursor-dev libxcomposite-dev libgl1-mesa-dev xvfb
+      - run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build --parallel 4
+      - name: pluginval (VST3)
+        run: |
+          curl -L -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Linux.zip
+          unzip -q pluginval.zip
+          xvfb-run ./pluginval --strictness-level 8 --skip-gui-tests --validate-in-process \
+            build/Vocyra_artefacts/Release/VST3/VOCYRA.vst3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VOCYRA-Linux
+          path: |
+            build/Vocyra_artefacts/Release/VST3
+            build/Vocyra_artefacts/Release/LV2
+            build/Vocyra_artefacts/Release/Standalone
