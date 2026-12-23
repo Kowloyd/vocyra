@@ -80,6 +80,7 @@ private:
     void paintListBoxItem (int row, juce::Graphics&, int w, int h, bool selected) override;
     void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override;
     void listBoxItemClicked (int row, const juce::MouseEvent&) override;
+    void returnKeyPressed (int row) override;
     void changeListenerCallback (juce::ChangeBroadcaster*) override { refilter(); }
     void refilter();
     juce::Rectangle<int> panelBounds() const;
@@ -90,7 +91,14 @@ private:
     juce::ListBox list { "presets", this };
     juce::OwnedArray<juce::TextButton> catButtons;
     juce::TextButton favOnly { "FAVOURITES" }, saveBtn { "SAVE" }, saveAsBtn { "SAVE AS" }, renameBtn { "RENAME" }, deleteBtn { "DELETE" },
-                     importBtn { "IMPORT" }, exportBtn { "EXPORT" }, favBtn { "FAVOURITE" }, closeBtn { "CLOSE" };
+                     importBtn { "IMPORT" }, exportBtn { "EXPORT" }, favBtn { "FAVOURITE" }, closeBtn { "CLOSE" },
+                     loadBtn { "LOAD" }, previewTgl { "PREVIEW" }, auditionTgl { "AUDITION" };
+    // preview: single click auditions a preset; CLOSE / click outside reverts unless it was loaded
+    juce::ValueTree snapshot;
+    int snapshotIndex = 0;
+    bool previewing = false;
+    void commit();
+    void closeBrowser();
     juce::String category = "All";
     juce::Array<int> filtered;
     std::unique_ptr<juce::FileChooser> chooser;

@@ -12,7 +12,8 @@ enum class FxType : int
     Chorus, Flanger, Phaser, Ensemble, Tremolo, AutoPan,
     RoomReverb, HallReverb, PlateReverb, ShimmerReverb, Convolution,
     StereoDelay, PingPongDelay, TapeDelay, MultiTapDelay,
-    Saturation, Distortion, BitCrusher, RingMod, FreqShifter, Glitch, Reverse, GranularFX, SpectralFreeze, Count
+    Saturation, Distortion, BitCrusher, RingMod, FreqShifter, Glitch, Reverse, GranularFX, SpectralFreeze,
+    PitchShifter, SpectralDelay, TextureGenerator, Count
 };
 
 // Labels of the four generic controls per effect type (for the GUI)
@@ -33,6 +34,10 @@ private:
     void delays (float* l, float* r, int n, int type, const float* p, double bpm) noexcept;
     void creative (float* l, float* r, int n, int type, const float* p) noexcept;
     void spectralFreeze (float* l, float* r, int n, const float* p) noexcept;
+    void pitchShifter (float* l, float* r, int n, const float* p) noexcept;
+    void spectralDelay (float* l, float* r, int n, const float* p) noexcept;
+    void textureGenerator (float* l, float* r, int n, const float* p) noexcept;
+    void saturate (float* l, float* r, int n, int type, const float* p) noexcept;   // runs at 4x oversampling
 
     double sr = 44100.0;
     int lastType = -1;
@@ -76,6 +81,25 @@ private:
     std::unique_ptr<juce::dsp::FFT> sfft;
     std::vector<float> sWin, sIn[2], sOla[2], sBuf, sTmp, sMag[2];
     int sPos = 0, sHopCount = 0; bool sFrozen = false;
+
+    // oversampling for Saturation / Distortion (4x, polyphase IIR half-band: low latency)
+    std::unique_ptr<juce::dsp::Oversampling<float>> oversampler;
+
+    // pitch shifter: dual-tap rotating delay per channel
+    DelayLine psDl[2];
+    float psPhase = 0.0f;
+
+    // spectral delay: STFT with per-bin delays and feedback (ring of past spectra)
+    static constexpr int kDO = 11, kDN = 1 << kDO, kDH = kDN / 4, kDFrames = 96;
+    std::unique_ptr<juce::dsp::FFT> dfft;
+    std::vector<float> dWin, dIn[2], dOla[2], dTmp, dSpec;
+    std::vector<float> dHist[2];          // kDFrames x (kDN/2+1) complex = interleaved re/im
+    int dPos = 0, dHopCount = 0, dFrame = 0;
+
+    // texture generator
+    std::array<Grain, 24> tGrains;
+    float tTimer = 0.0f, tEnv = 0.0f;
+    SVF tNoise[2];
 };
 
 class FxRack

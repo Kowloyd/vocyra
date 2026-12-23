@@ -184,6 +184,7 @@ void VocyraProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     for (auto* v : { &monoIn, &vpOut, &editorPlay }) v->assign ((size_t) kChunk, 0.0f);
     specFrame.assign ((size_t) synth::SpectralAnalyzer::kSize, 0.0f);
     for (auto& d : latencyDelay) d.prepare (voice.latencySamples() + 16);
+    for (auto& d : compDelay) d.prepare (dsp::Vocoder::spectralLatency + 16);
     for (auto& f : busFilter) for (auto& s : f) s.reset();
     generated.ensureSize (8192);
     held.reserve (128);
@@ -215,13 +216,19 @@ void VocyraProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
     const int numSamples = buffer.getNumSamples();
     const int mode = params.idx (*hMode);
 
-    if (mode != lastMode)
+    // Latency = PSOLA history (Process / Hybrid only) + Spectral vocoder STFT (when active).
+    // Instrument mode without the Spectral vocoder reports zero latency.
     {
-        // Instrument mode runs without the PSOLA path and reports zero latency.
-        currentLatency = mode == 1 ? 0 : voice.latencySamples();
-        setLatencySamples (currentLatency);
-        for (auto& d : latencyDelay) d.clear();
-        lastMode = mode;
+        const int base = mode == 1 ? 0 : voice.latencySamples();
+        const int extra = vocoder.isSpectralActive() ? dsp::Vocoder::spectralLatency : 0;
+        if (mode != lastMode || base != baseLatency || extra != extraLatency)
+        {
+            if (base != baseLatency || mode != lastMode) for (auto& d : latencyDelay) d.clear();
+            if (extra != extraLatency) for (auto& d : compDelay) d.clear();
+            baseLatency = base; extraLatency = extra; lastMode = mode;
+            currentLatency = base + extra;
+            setLatencySamples (currentLatency);
+        }
     }
 
     auto t = readPlayHead (numSamples);
@@ -238,6 +245,19 @@ void VocyraProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
         if (midiLearn.handle (msg)) continue;
         if (msg.isProgramChange()) { pendingProgram.store (msg.getProgramChangeNumber()); triggerAsyncUpdate(); continue; }
         generated.addEvent (msg, meta.samplePosition);
+    }
+    // Preset audition: a 1.6 s A-minor chord, injected before the arp / phrase so their presets demonstrate too
+    if (auditionRequest.exchange (false))
+    {
+        if (auditionLeft > 0) for (int nn : { 57, 60, 64 }) generated.addEvent (juce::MidiMessage::noteOff (1, nn), 0);
+        for (int nn : { 57, 60, 64 }) generated.addEvent (juce::MidiMessage::noteOn (1, nn, 0.8f), 0);
+        auditionLeft = (int) (1.6 * sr);
+    }
+    else if (auditionLeft > 0)
+    {
+        if (auditionLeft <= numSamples)
+            for (int nn : { 57, 60, 64 }) generated.addEvent (juce::MidiMessage::noteOff (1, nn), juce::jmax (0, auditionLeft - 1));
+        auditionLeft -= numSamples;
     }
     arp.process (generated, numSamples, t, synthEngine);
     phrase.process (generated, numSamples, t, synthEngine);
@@ -364,7 +384,7 @@ void VocyraProcessor::processChunk (juce::AudioBuffer<float>& io, int start, int
 
     // ---------------------------------------------------------------- latency alignment (Process / Hybrid)
     {
-        const float L = (float) currentLatency;
+        const float L = (float) baseLatency;
         float* dryL = scratch.getWritePointer (DryL); float* dryR = scratch.getWritePointer (DryR);
         for (int i = 0; i < n; ++i)
         {
@@ -372,7 +392,7 @@ void VocyraProcessor::processChunk (juce::AudioBuffer<float>& io, int start, int
             if (L > 0.0f)
             {
                 latencyDelay[8].push (xl); latencyDelay[9].push (xr);
-                dryL[i] = latencyDelay[8].read (L - 1.0f); dryR[i] = latencyDelay[9].read (L - 1.0f);
+                dryL[i] = latencyDelay[8].read (L); dryR[i] = latencyDelay[9].read (L);   // x[t - L], aligned with the PSOLA output
             }
             else { dryL[i] = xl; dryR[i] = xr; }
         }
@@ -380,7 +400,7 @@ void VocyraProcessor::processChunk (juce::AudioBuffer<float>& io, int start, int
             for (int c = 0; c < 2 * kNumEngines; ++c)
             {
                 float* d = scratch.getWritePointer (E1L + c);
-                for (int i = 0; i < n; ++i) { latencyDelay[(size_t) c].push (d[i]); d[i] = latencyDelay[(size_t) c].read (L - 1.0f); }
+                for (int i = 0; i < n; ++i) { latencyDelay[(size_t) c].push (d[i]); d[i] = latencyDelay[(size_t) c].read (L); }
             }
         for (int e = 0; e < kNumEngines; ++e)
         {
@@ -464,8 +484,28 @@ void VocyraProcessor::updateSpectralSources (int n) noexcept
     }
 }
 
+void VocyraProcessor::applyCompensation (int n) noexcept
+{
+    // Runs after the vocoder has consumed the (uncompensated) signals it needs.
+    const float d = (float) extraLatency;
+    float* bufs[15] { vpOut.data(),
+                      scratch.getWritePointer (HmL), scratch.getWritePointer (HmR),
+                      scratch.getWritePointer (HsL), scratch.getWritePointer (HsR),
+                      scratch.getWritePointer (E1L), scratch.getWritePointer (E1R), scratch.getWritePointer (E2L), scratch.getWritePointer (E2R),
+                      scratch.getWritePointer (E3L), scratch.getWritePointer (E3R), scratch.getWritePointer (E4L), scratch.getWritePointer (E4R),
+                      scratch.getWritePointer (DryL), scratch.getWritePointer (DryR) };
+    for (size_t k = 0; k < compDelay.size(); ++k)
+    {
+        auto& dl = compDelay[k];
+        float* b = bufs[k];
+        for (int i = 0; i < n; ++i) { dl.push (b[i]); b[i] = dl.read (d); }
+    }
+}
+
 void VocyraProcessor::mixAndOutput (juce::AudioBuffer<float>& io, int start, int n, int mode)
 {
+    if (extraLatency > 0) applyCompensation (n);
+
     const int routing = params.idx (*hRouting);
     const bool vocoderOn = params.on (*hVcOn);
     bool anySolo = false;

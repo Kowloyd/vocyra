@@ -39,6 +39,9 @@ juce::StringArray fxParamNames (int t)
         case FxType::Reverse:        return { "Length", "-", "-", "-" };
         case FxType::GranularFX:     return { "Grain Size", "Density", "Pitch", "Spread" };
         case FxType::SpectralFreeze: return { "Freeze", "Blur", "-", "-" };
+        case FxType::PitchShifter:   return { "Pitch", "Fine", "Window", "Feedback" };
+        case FxType::SpectralDelay:  return { "Time", "Tilt", "Feedback", "Damping" };
+        case FxType::TextureGenerator: return { "Density", "Grain Size", "Harmonics", "Air" };
         default: break;
     }
     return { "-", "-", "-", "-" };
@@ -80,6 +83,24 @@ void FxUnit::prepare (double sampleRate, int maxBlock)
     for (int c = 0; c < 2; ++c) { sIn[c].assign ((size_t) kSN, 0.0f); sOla[c].assign ((size_t) kSN, 0.0f); sMag[c].assign ((size_t) kSN / 2 + 1, 0.0f); }
     sBuf.assign ((size_t) kSN * 2, 0.0f);
     sTmp.assign ((size_t) kSN * 2, 0.0f);
+
+    // 4x oversampling (2 stages), polyphase IIR half-band: minimal added latency
+    oversampler = std::make_unique<juce::dsp::Oversampling<float>> (2, 2, juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, true, false);
+    oversampler->initProcessing ((size_t) maxBlock);
+
+    for (auto& d : psDl) d.prepare (8192);
+
+    dfft = std::make_unique<juce::dsp::FFT> (kDO);
+    dWin.resize ((size_t) kDN);
+    for (int i = 0; i < kDN; ++i) dWin[(size_t) i] = std::sqrt (0.5f - 0.5f * std::cos (kTwoPi * (float) i / (float) kDN));
+    for (int c = 0; c < 2; ++c)
+    {
+        dIn[c].assign ((size_t) kDN, 0.0f);
+        dOla[c].assign ((size_t) kDN, 0.0f);
+        dHist[c].assign ((size_t) kDFrames * (size_t) (kDN / 2 + 1) * 2, 0.0f);
+    }
+    dTmp.assign ((size_t) kDN * 2, 0.0f);
+    dSpec.assign ((size_t) kDN * 2, 0.0f);
     reset();
 }
 
@@ -112,6 +133,19 @@ void FxUnit::reset()
     for (int c = 0; c < 2; ++c) { std::fill (sOla[c].begin(), sOla[c].end(), 0.0f); std::fill (sIn[c].begin(), sIn[c].end(), 0.0f); }
     sFrozen = false;
     hb.fill (0.0f);
+    if (oversampler) oversampler->reset();
+    for (auto& d : psDl) d.clear();
+    psPhase = 0.0f;
+    for (int c = 0; c < 2; ++c)
+    {
+        std::fill (dIn[c].begin(), dIn[c].end(), 0.0f);
+        std::fill (dOla[c].begin(), dOla[c].end(), 0.0f);
+        std::fill (dHist[c].begin(), dHist[c].end(), 0.0f);
+    }
+    dPos = dHopCount = dFrame = 0;
+    for (auto& g : tGrains) g.on = false;
+    tTimer = 0.0f; tEnv = 0.0f;
+    for (auto& f : tNoise) f.reset();
 }
 
 void FxUnit::process (float* l, float* r, int n, int type, const float* p, float mix, double bpm) noexcept
@@ -126,6 +160,10 @@ void FxUnit::process (float* l, float* r, int n, int type, const float* p, float
     else if (type <= (int) FxType::AutoPan)           modulation (l, r, n, type, p);
     else if (type <= (int) FxType::MultiTapDelay)     delays (l, r, n, type, p, bpm);
     else if (type == (int) FxType::SpectralFreeze)    spectralFreeze (l, r, n, p);
+    else if (type == (int) FxType::PitchShifter)      pitchShifter (l, r, n, p);
+    else if (type == (int) FxType::SpectralDelay)     spectralDelay (l, r, n, p);
+    else if (type == (int) FxType::TextureGenerator)  textureGenerator (l, r, n, p);
+    else if (type == (int) FxType::Saturation || type == (int) FxType::Distortion) saturate (l, r, n, type, p);
     else                                              creative (l, r, n, type, p);
 
     if (mix < 1.0f)
@@ -504,28 +542,6 @@ void FxUnit::creative (float* l, float* r, int n, int type, const float* p) noex
 
     switch (t)
     {
-        case FxType::Saturation:
-        case FxType::Distortion:
-        {
-            const float drive = 1.0f + p[0] * (t == FxType::Distortion ? 0.5f : 0.15f);
-            const float out = dbToGain (((t == FxType::Distortion ? p[3] : p[2]) - 50.0f) * 0.24f);
-            const int kind = t == FxType::Distortion ? (p[2] < 33.0f ? 0 : (p[2] < 66.0f ? 1 : 2)) : 0;
-            const float tone = 800.0f * std::pow (20.0f, p[1] * 0.01f);
-            svf[0].set (tone, 0.7f, sr); svf[1].set (tone, 0.7f, sr);
-            for (int i = 0; i < n; ++i)
-            {
-                float* ch[2] { l + i, r + i };
-                for (int c = 0; c < 2; ++c)
-                {
-                    float x = *ch[c] * drive;
-                    if (kind == 0) x = std::tanh (x);
-                    else if (kind == 1) x = juce::jlimit (-1.0f, 1.0f, x);
-                    else { while (std::abs (x) > 1.0f) x = x > 0 ? 2.0f - x : -2.0f - x; }
-                    *ch[c] = svf[c].process (x, SVF::LP) * out / (kind == 0 ? std::tanh (drive) : 1.0f);
-                }
-            }
-            break;
-        }
         case FxType::BitCrusher:
         {
             const float levels = std::exp2 (16.0f - p[0] * 0.14f);
@@ -693,6 +709,176 @@ void FxUnit::spectralFreeze (float* l, float* r, int n, const float* p) noexcept
                 sOla[c][(size_t) ((sPos + k) & (kSN - 1))] += sTmp[(size_t) 2 * k] * sWin[(size_t) k] * 0.5f;
         }
         sFrozen = freeze;
+    }
+}
+
+// ---------------------------------------------------------------------------- saturation / distortion at 4x oversampling
+void FxUnit::saturate (float* l, float* r, int n, int type, const float* p) noexcept
+{
+    const auto t = (FxType) type;
+    const float drive = 1.0f + p[0] * (t == FxType::Distortion ? 0.5f : 0.15f);
+    const float out = dbToGain (((t == FxType::Distortion ? p[3] : p[2]) - 50.0f) * 0.24f);
+    const int kind = t == FxType::Distortion ? (p[2] < 33.0f ? 0 : (p[2] < 66.0f ? 1 : 2)) : 0;
+    const float tone = 800.0f * std::pow (20.0f, p[1] * 0.01f);
+    const double osRate = sr * (double) oversampler->getOversamplingFactor();
+    svf[0].set (tone, 0.7f, osRate); svf[1].set (tone, 0.7f, osRate);
+    const float norm = kind == 0 ? 1.0f / std::tanh (drive) : 1.0f;
+
+    float* chans[2] { l, r };
+    juce::dsp::AudioBlock<float> block (chans, 2, (size_t) n);
+    auto up = oversampler->processSamplesUp (block);
+    for (size_t c = 0; c < 2; ++c)
+    {
+        float* d = up.getChannelPointer (c);
+        for (size_t i = 0; i < up.getNumSamples(); ++i)
+        {
+            float x = d[i] * drive;
+            if (kind == 0) x = std::tanh (x);
+            else if (kind == 1) x = juce::jlimit (-1.0f, 1.0f, x);
+            else { for (int k = 0; k < 8 && std::abs (x) > 1.0f; ++k) x = x > 0.0f ? 2.0f - x : -2.0f - x; }
+            d[i] = svf[c].process (x, SVF::LP) * out * norm;
+        }
+    }
+    oversampler->processSamplesDown (block);
+}
+
+// ---------------------------------------------------------------------------- pitch shifter (rotating dual tap)
+void FxUnit::pitchShifter (float* l, float* r, int n, const float* p) noexcept
+{
+    const float semis = std::round ((p[0] - 50.0f) * 0.24f) + (p[1] - 50.0f) * 0.01f;   // -12..+12 st, +-0.5 st fine
+    const float ratio = semisToRatio (semis);
+    const float window = (0.02f + p[2] * 0.0008f) * (float) sr;                             // 20..100 ms
+    const float fb = p[3] * 0.006f;
+    const float inc = (1.0f - ratio) / window;                                             // delay change per sample, normalised
+    float* ch[2] { l, r };
+    for (int i = 0; i < n; ++i)
+    {
+        psPhase += inc;
+        psPhase -= std::floor (psPhase);
+        const float ph2 = psPhase + 0.5f >= 1.0f ? psPhase - 0.5f : psPhase + 0.5f;
+        const float w1 = std::sin (kPi * psPhase), w2 = std::sin (kPi * ph2);   // equal-power crossfade
+        for (int c = 0; c < 2; ++c)
+        {
+            const float y = psDl[c].read (psPhase * window + 1.0f) * w1 + psDl[c].read (ph2 * window + 1.0f) * w2;
+            psDl[c].push (ch[c][i] + y * fb);
+            ch[c][i] = y;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------- spectral delay
+void FxUnit::spectralDelay (float* l, float* r, int n, const float* p) noexcept
+{
+    using C = juce::dsp::Complex<float>;
+    const int nb = kDN / 2 + 1;
+    const float maxFrames = 2.0f + p[0] * 0.01f * (float) (kDFrames - 3);      // up to ~1 s at 44.1 kHz
+    const float tilt = (p[1] - 50.0f) * 0.02f;                                 // -1 = highs first, +1 = highs last
+    const float fb = p[2] * 0.0085f;
+    const float damp = p[3] * 0.01f;
+    float* ch[2] { l, r };
+
+    for (int i = 0; i < n; ++i)
+    {
+        for (int c = 0; c < 2; ++c)
+        {
+            dIn[c][(size_t) dPos] = ch[c][i];
+            ch[c][i] = dOla[c][(size_t) dPos];
+            dOla[c][(size_t) dPos] = 0.0f;
+        }
+        dPos = (dPos + 1) & (kDN - 1);
+        if (++dHopCount < kDH) continue;
+        dHopCount = 0;
+
+        for (int c = 0; c < 2; ++c)
+        {
+            for (int k = 0; k < kDN; ++k)
+            {
+                dTmp[(size_t) 2 * k] = dIn[c][(size_t) ((dPos + k) & (kDN - 1))] * dWin[(size_t) k];
+                dTmp[(size_t) 2 * k + 1] = 0.0f;
+            }
+            dfft->perform (reinterpret_cast<const C*> (dTmp.data()), reinterpret_cast<C*> (dSpec.data()), false);
+
+            float* cur = dHist[c].data() + (size_t) dFrame * (size_t) nb * 2;
+            for (int k = 0; k < nb; ++k)
+            {
+                // each bin gets a frequency-dependent delay (in STFT frames) with its own feedback loop
+                const float f = (float) k / (float) (nb - 1);
+                const float shape = juce::jlimit (0.0f, 1.0f, 0.5f + tilt * (f - 0.5f) * 2.0f);
+                const int d = juce::jlimit (1, kDFrames - 1, (int) std::lround (1.0f + shape * (maxFrames - 1.0f)));
+                const int srcFrame = (dFrame - d + kDFrames) % kDFrames;
+                const float* old = dHist[c].data() + (size_t) srcFrame * (size_t) nb * 2;
+                const float g = fb * (1.0f - damp * f);
+                const float re = old[2 * k], im = old[2 * k + 1];
+                cur[2 * k]     = dSpec[(size_t) 2 * k] + re * g;       // history = input + feedback
+                cur[2 * k + 1] = dSpec[(size_t) 2 * k + 1] + im * g;
+                dSpec[(size_t) 2 * k] = re;                            // output = delayed bin
+                dSpec[(size_t) 2 * k + 1] = im;
+            }
+            for (int k = 1; k < kDN / 2; ++k)
+            {
+                dSpec[(size_t) 2 * (kDN - k)] = dSpec[(size_t) 2 * k];
+                dSpec[(size_t) 2 * (kDN - k) + 1] = -dSpec[(size_t) 2 * k + 1];
+            }
+            dfft->perform (reinterpret_cast<const C*> (dSpec.data()), reinterpret_cast<C*> (dTmp.data()), true);
+            for (int k = 0; k < kDN; ++k)
+                dOla[c][(size_t) ((dPos + k) & (kDN - 1))] += dTmp[(size_t) 2 * k] * dWin[(size_t) k] * 0.5f;
+        }
+        dFrame = (dFrame + 1) % kDFrames;
+    }
+}
+
+// ---------------------------------------------------------------------------- texture generator
+void FxUnit::textureGenerator (float* l, float* r, int n, const float* p) noexcept
+{
+    // Input-driven ambience: long, harmonically pitched grains taken from the recent input,
+    // plus breathy band-limited noise that follows the input envelope.
+    const int loopSize = (int) loopL.size();
+    const float dens = 1.0f + p[0] * 0.3f;                                // 1..31 grains/s
+    const float size = (0.08f + p[1] * 0.0072f) * (float) sr;             // 80..800 ms
+    const float harm = p[2] * 0.01f;
+    const float air = p[3] * 0.01f;
+    static const float intervals[] { 0.0f, 12.0f, 7.0f, 19.0f, -12.0f, 24.0f };
+    tNoise[0].set (3500.0f, 0.8f, sr); tNoise[1].set (5200.0f, 0.8f, sr);
+
+    for (int i = 0; i < n; ++i)
+    {
+        loopL[(size_t) loopWrite] = l[i]; loopR[(size_t) loopWrite] = r[i];
+        loopWrite = (loopWrite + 1) % loopSize;
+        const float a = 0.5f * (std::abs (l[i]) + std::abs (r[i]));
+        tEnv += (a - tEnv) * (a > tEnv ? 0.01f : 0.0005f);
+
+        tTimer -= 1.0f;
+        if (tTimer <= 0.0f)
+        {
+            tTimer += (float) sr / dens * (0.6f + 0.8f * rng.uni());
+            for (auto& g : tGrains)
+                if (! g.on)
+                {
+                    const int pick = (int) (rng.uni() * (1.0f + harm * 5.0f)) % 6;
+                    g.on = true; g.age = 0; g.len = juce::jmax (64, (int) (size * (0.7f + 0.6f * rng.uni())));
+                    g.inc = std::exp2 (intervals[pick] / 12.0f);
+                    const int back = (int) (size * 2.0f * (float) juce::jmax (1.0, g.inc)) + (int) (rng.uni() * 0.5f * (float) sr);
+                    g.pos = (double) ((loopWrite - back + loopSize * 4) % loopSize);
+                    const float pan = rng.bi() * 0.9f;
+                    g.pl = std::sqrt (0.5f * (1.0f - pan)); g.pr = std::sqrt (0.5f * (1.0f + pan));
+                    break;
+                }
+        }
+        float yl = 0.0f, yr = 0.0f;
+        for (auto& g : tGrains)
+        {
+            if (! g.on) continue;
+            const float w = std::sin (kPi * (float) g.age / (float) g.len);
+            const float wh = w * w;
+            const int ip = ((int) g.pos) % loopSize;
+            yl += loopL[(size_t) ip] * wh * g.pl;
+            yr += loopR[(size_t) ip] * wh * g.pr;
+            g.pos += g.inc; if (g.pos >= loopSize) g.pos -= loopSize;
+            if (++g.age >= g.len) g.on = false;
+        }
+        const float nl = tNoise[0].process (rng.bi(), SVF::BPNorm), nr = tNoise[1].process (rng.bi(), SVF::BPNorm);
+        l[i] = yl * 0.5f + nl * tEnv * air * 2.0f;
+        r[i] = yr * 0.5f + nr * tEnv * air * 2.0f;
     }
 }
 

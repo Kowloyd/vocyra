@@ -67,6 +67,7 @@ public:
     bool loadImpulse (int fxSlot, const juce::File& f);
     juce::String sampleName() const;
     void captureVoiceFreeze() noexcept { freezeRequest.store (true); }
+    void requestAudition() noexcept { auditionRequest.store (true); }   // preset preview: short A-minor chord
 
     struct Meter { std::atomic<float> peakL { 0 }, peakR { 0 }, rmsL { 0 }, rmsR { 0 }; };
     Meter meter;
@@ -88,7 +89,7 @@ private:
 
     double sr = 44100.0;
     int maxBlock = 512;
-    int currentLatency = 0, lastMode = -1;
+    int currentLatency = 0, baseLatency = 0, extraLatency = 0, lastMode = -1;
     double editorHostSeconds = 0.0;
 
     dsp::Vocoder vocoder { params };
@@ -103,13 +104,18 @@ private:
     juce::AudioBuffer<float> scratch;   // channels: see processor.cpp
     std::vector<float> monoIn, vpOut, editorPlay, specFrame;
     std::array<dsp::DelayLine, 2 * kNumEngines + 2> latencyDelay;   // engine buses + dry input
+    // Spectral-vocoder compensation: every non-vocoder path is delayed by the vocoder's STFT latency
+    // vp mono, harmony L/R, harmony send L/R, 4 engines L/R, dry L/R
+    std::array<dsp::DelayLine, 15> compDelay;
+    void applyCompensation (int n) noexcept;
     std::array<std::array<dsp::SVF, 2>, kNumEngines> busFilter;
     float masterGainSm = 1.0f, limiterGain = 1.0f;
     dsp::Smoother meterSmoothL, meterSmoothR;
     int spectralCounter = 0;
     bool lastE4Freeze = false;
     float lastVowelForSpectrum = -1.0f;
-    std::atomic<bool> freezeRequest { false };
+    std::atomic<bool> freezeRequest { false }, auditionRequest { false };
+    int auditionLeft = 0;
     std::atomic<int> pendingProgram { -1 };
     juce::MidiBuffer generated;
     juce::String samplePath;

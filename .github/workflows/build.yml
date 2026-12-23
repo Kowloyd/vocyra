@@ -12,9 +12,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Configure (Xcode, arm64 + x86_64)
-        run: cmake -B build-mac -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+        run: cmake -B build-mac -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DVOCYRA_BUILD_TESTS=ON
       - name: Build
         run: cmake --build build-mac --config Release --parallel 4
+      - name: Unit tests
+        run: ./build-mac/VocyraTests_artefacts/Release/VocyraTests
       - name: Check universal binaries
         run: |
           for b in AU/VOCYRA.component VST3/VOCYRA.vst3 Standalone/VOCYRA.app; do
@@ -51,8 +53,10 @@ jobs:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
-      - run: cmake -B build -G "Visual Studio 17 2022" -A x64
+      - run: cmake -B build -G "Visual Studio 17 2022" -A x64 -DVOCYRA_BUILD_TESTS=ON
       - run: cmake --build build --config Release --parallel 4
+      - name: Unit tests
+        run: build/VocyraTests_artefacts/Release/VocyraTests.exe
       - name: pluginval (VST3)
         shell: bash
         run: |
@@ -77,8 +81,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libjack-jackd2-dev libfreetype6-dev libx11-dev libxrandr-dev \
             libxinerama-dev libxcursor-dev libxcomposite-dev libgl1-mesa-dev xvfb
-      - run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+      - run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DVOCYRA_BUILD_TESTS=ON
       - run: cmake --build build --parallel 4
+      - name: Unit tests
+        run: xvfb-run ./build/VocyraTests_artefacts/Release/VocyraTests
       - name: pluginval (VST3)
         run: |
           curl -L -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Linux.zip

@@ -35,7 +35,8 @@ namespace choices
                                                          "Room Reverb", "Hall Reverb", "Plate Reverb", "Shimmer Reverb", "Convolution",
                                                          "Stereo Delay", "Ping-Pong Delay", "Tape Delay", "Multi-Tap Delay",
                                                          "Saturation", "Distortion", "Bit Crusher", "Ring Mod", "Freq Shifter",
-                                                         "Glitch", "Reverse", "Granular FX", "Spectral Freeze" }; }
+                                                         "Glitch", "Reverse", "Granular FX", "Spectral Freeze",
+                                                         "Pitch Shifter", "Spectral Delay", "Texture Generator" }; }   // new types are appended: indices of saved presets stay valid
     inline juce::StringArray fxRouting()      { return { "Serial", "Parallel", "Hybrid" }; }
     inline juce::StringArray lfoShapes()      { return { "Sine", "Triangle", "Saw Up", "Saw Down", "Square", "S&H", "Smooth Random" }; }
     inline juce::StringArray polarity()       { return { "Unipolar", "Bipolar", "Inverted" }; }

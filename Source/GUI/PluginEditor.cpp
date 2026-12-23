@@ -208,9 +208,14 @@ PresetBrowser::PresetBrowser (VocyraProcessor& p) : proc (p)
     favOnly.onClick = [this] { refilter(); };
 
     for (auto* b : { &favOnly, &saveBtn, &saveAsBtn, &renameBtn, &deleteBtn, &importBtn, &exportBtn, &favBtn, &closeBtn }) addAndMakeVisible (b);
-    closeBtn.onClick = [this] { setVisible (false); };
-    saveBtn.onClick = [this] { saveAs (false); };
-    saveAsBtn.onClick = [this] { saveAs (true); };
+    closeBtn.onClick = [this] { closeBrowser(); };
+    for (auto* b : { &loadBtn, &previewTgl, &auditionTgl }) addAndMakeVisible (b);
+    for (auto* b : { &previewTgl, &auditionTgl }) { b->setClickingTogglesState (true); b->setToggleState (true, juce::dontSendNotification); b->getProperties().set ("bold", false); }
+    previewTgl.setTooltip ("Single click previews a preset; Close reverts unless you press Load");
+    auditionTgl.setTooltip ("Play a short chord when previewing (Synth / Hybrid presets)");
+    loadBtn.onClick = [this] { if (const int i = selectedPreset(); i >= 0) { proc.presets->load (i); commit(); list.repaint(); } };
+    saveBtn.onClick = [this] { commit(); saveAs (false); };
+    saveAsBtn.onClick = [this] { commit(); saveAs (true); };
     favBtn.onClick = [this] { if (const int i = selectedPreset(); i >= 0) proc.presets->toggleFavourite (i); };
     deleteBtn.onClick = [this]
     {
@@ -252,7 +257,36 @@ PresetBrowser::PresetBrowser (VocyraProcessor& p) : proc (p)
 
 PresetBrowser::~PresetBrowser() { proc.presets->removeChangeListener (this); }
 
-void PresetBrowser::open() { refilter(); setVisible (true); toFront (true); search.grabKeyboardFocus(); }
+void PresetBrowser::open()
+{
+    snapshot = proc.getFullState();
+    PresetManager::stripSessionData (snapshot);   // reverting a preview must not touch the note-editor take
+    snapshotIndex = proc.presets->currentIndex();
+    previewing = false;
+    refilter();
+    setVisible (true);
+    toFront (true);
+    search.grabKeyboardFocus();
+}
+
+void PresetBrowser::commit()
+{
+    previewing = false;
+    snapshot = proc.getFullState();
+    PresetManager::stripSessionData (snapshot);
+    snapshotIndex = proc.presets->currentIndex();
+}
+
+void PresetBrowser::closeBrowser()
+{
+    if (previewing && snapshot.isValid())
+    {
+        proc.applyFullState (snapshot);          // cancel the preview: back to the sound before the browser opened
+        proc.presets->setCurrentIndex (snapshotIndex);
+    }
+    previewing = false;
+    setVisible (false);
+}
 
 void PresetBrowser::saveAs (bool forceDialog)
 {
@@ -291,7 +325,7 @@ void PresetBrowser::refilter()
     list.repaint();
 }
 
-juce::Rectangle<int> PresetBrowser::panelBounds() const { return getLocalBounds().withSizeKeepingCentre (820, 560); }
+juce::Rectangle<int> PresetBrowser::panelBounds() const { return getLocalBounds().withSizeKeepingCentre (820, 600); }
 
 void PresetBrowser::paint (juce::Graphics& g)
 {
@@ -303,7 +337,10 @@ void PresetBrowser::paint (juce::Graphics& g)
     {
         g.setColour (juce::Colour (0xffb5532a));
         g.setFont (font (12.5f));
-        g.drawFittedText (proc.presets->lastWarning, panelBounds().reduced (24, 14).removeFromBottom (36), juce::Justification::bottomLeft, 2);
+        // below the PREVIEW / AUDITION toggles (left column), so it never covers the buttons
+        const auto area = juce::Rectangle<int> (auditionTgl.getX(), auditionTgl.getBottom() + 6, auditionTgl.getWidth(),
+                                                panelBounds().getBottom() - 18 - auditionTgl.getBottom() - 6);
+        g.drawFittedText (proc.presets->lastWarning, area, juce::Justification::topLeft, 6);
     }
 }
 
@@ -320,17 +357,22 @@ void PresetBrowser::resized()
     r.removeFromTop (12);
     auto cats = r.removeFromLeft (200);
     for (auto* b : catButtons) b->setBounds (cats.removeFromTop (34).reduced (0, 2));
+    cats.removeFromTop (10);
+    previewTgl.setBounds (cats.removeFromTop (34).reduced (0, 2));
+    auditionTgl.setBounds (cats.removeFromTop (34).reduced (0, 2));
     r.removeFromLeft (14);
-    auto buttons = r.removeFromBottom (40);
-    const int bw = buttons.getWidth() / 7;
-    for (auto* b : { &saveBtn, &saveAsBtn, &renameBtn, &deleteBtn, &favBtn, &importBtn, &exportBtn }) b->setBounds (buttons.removeFromLeft (bw).reduced (3, 2));
-    r.removeFromBottom (40);
+    auto row2 = r.removeFromBottom (36);
+    auto row1 = r.removeFromBottom (38);
+    const int bw = row1.getWidth() / 4;
+    for (auto* b : { &loadBtn, &saveBtn, &saveAsBtn, &renameBtn }) b->setBounds (row1.removeFromLeft (bw).reduced (3, 2));
+    for (auto* b : { &deleteBtn, &favBtn, &importBtn, &exportBtn }) b->setBounds (row2.removeFromLeft (bw).reduced (3, 2));
+    r.removeFromBottom (8);
     list.setBounds (r);
 }
 
 void PresetBrowser::mouseUp (const juce::MouseEvent& e)
 {
-    if (! panelBounds().contains (e.getPosition())) setVisible (false);
+    if (! panelBounds().contains (e.getPosition())) closeBrowser();
 }
 
 void PresetBrowser::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool sel)
@@ -353,11 +395,25 @@ void PresetBrowser::paintListBoxItem (int row, juce::Graphics& g, int w, int h, 
     }
 }
 
-void PresetBrowser::listBoxItemClicked (int, const juce::MouseEvent&) {}
+void PresetBrowser::returnKeyPressed (int row)
+{
+    if (juce::isPositiveAndBelow (row, filtered.size())) { proc.presets->load (filtered[row]); commit(); }
+    list.repaint();
+}
+
+void PresetBrowser::listBoxItemClicked (int row, const juce::MouseEvent&)
+{
+    if (! previewTgl.getToggleState() || ! juce::isPositiveAndBelow (row, filtered.size())) return;
+    proc.presets->load (filtered[row]);
+    previewing = true;
+    if (auditionTgl.getToggleState()) proc.requestAudition();
+    list.repaint();
+    repaint();
+}
 
 void PresetBrowser::listBoxItemDoubleClicked (int row, const juce::MouseEvent&)
 {
-    if (juce::isPositiveAndBelow (row, filtered.size())) proc.presets->load (filtered[row]);
+    if (juce::isPositiveAndBelow (row, filtered.size())) { proc.presets->load (filtered[row]); commit(); }
     list.repaint();
     repaint();
 }

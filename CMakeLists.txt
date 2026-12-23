@@ -131,3 +131,30 @@ target_link_libraries(Vocyra
 if(VOCYRA_ENABLE_LTO)
     target_link_libraries(Vocyra PUBLIC juce::juce_recommended_lto_flags)
 endif()
+
+# ---------------------------------------------------------------------------
+# Unit tests (console app using the plug-in's DSP / sequencing / editor sources)
+#   cmake -B build -DVOCYRA_BUILD_TESTS=ON && cmake --build build --target VocyraTests
+#   ./build/VocyraTests_artefacts/Release/VocyraTests
+option(VOCYRA_BUILD_TESTS "Build the VocyraTests unit-test runner" OFF)
+if(VOCYRA_BUILD_TESTS)
+    juce_add_console_app(VocyraTests PRODUCT_NAME "VocyraTests")
+    set(VOCYRA_TEST_SOURCES ${VOCYRA_SOURCES})
+    list(FILTER VOCYRA_TEST_SOURCES EXCLUDE REGEX "/Source/GUI/|/Source/PluginProcessor\\.")
+    target_sources(VocyraTests PRIVATE ${VOCYRA_TEST_SOURCES} ${CMAKE_CURRENT_SOURCE_DIR}/Tests/VocyraTests.cpp)
+    target_include_directories(VocyraTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Source)
+    target_compile_definitions(VocyraTests PRIVATE
+        JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_FLAC=1 JUCE_USE_OGGVORBIS=1 JUCE_UNIT_TESTS=1)
+    if(UNIX AND NOT APPLE)
+        if(VOCYRA_LINUX_X11_COMPAT)
+            target_include_directories(VocyraTests BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/build-support/linux-x11-compat)
+        endif()
+        if(VOCYRA_LINUX_NO_ALSA)
+            target_compile_definitions(VocyraTests PRIVATE JUCE_ALSA=0)
+        endif()
+    endif()
+    target_link_libraries(VocyraTests PRIVATE
+        juce::juce_audio_utils juce::juce_audio_formats juce::juce_dsp
+        juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+endif()
+

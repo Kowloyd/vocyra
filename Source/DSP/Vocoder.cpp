@@ -11,6 +11,8 @@ Vocoder::Vocoder (const Params& p) : P (p)
     width = &P.h ("vc_width");
 }
 
+bool Vocoder::isSpectralActive() const noexcept { return P.on (*on) && P.idx (*mode) == 1; }
+
 void Vocoder::prepare (double sampleRate, int maxBlock)
 {
     sr = sampleRate;

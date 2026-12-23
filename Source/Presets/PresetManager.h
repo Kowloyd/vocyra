@@ -57,10 +57,12 @@ public:
     void toggleFavourite (int index);
 
     int currentIndex() const noexcept { return current; }
+    void setCurrentIndex (int i) { current = juce::jlimit (0, juce::jmax (0, presets.size() - 1), i); sendChangeMessage(); }   // after a cancelled preview
     juce::String currentName() const;
     juce::String lastWarning;          // e.g. missing sample assets
 
     static void migrate (juce::ValueTree& state);   // upgrade older preset versions in place
+    static void stripSessionData (juce::ValueTree& state);   // remove note-editor take + UI state
 
 private:
     juce::ValueTree wrap (const juce::String& name, const juce::String& category) const;

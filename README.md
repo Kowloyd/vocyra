@@ -19,6 +19,8 @@ pa host šalje i audio i MIDI.
 >   (isti kompajler koji koristi Xcode) prolazi, ali nije rađena sa Apple SDK-om i libc++.
 >   Prvi Xcode build može tražiti sitne ispravke.
 > - Plugin još nije testiran u DAW-u, `pluginval` i `auval` nisu pokretani.
+> - Poslednje dopune (3 nova efekta, oversampling, kompenzacija latencije vocodera, preview preseta,
+>   unit testovi) **nisu kompajlirane ni na jednoj platformi**.
 
 ---
 
@@ -62,8 +64,8 @@ Rezultat je potpisan i notarizovan `dist/VOCYRA-<verzija>-macOS.pkg` (AU + VST3 
 
 ### Build bez sopstvenog Mac-a
 `.github/workflows/build.yml` gradi macOS (Universal), Windows i Linux na GitHub Actions mašinama,
-pokreće `auval` i `pluginval` i čuva gotove plugine kao artefakte. Dovoljno je postaviti projekat u
-GitHub repozitorijum.
+pokreće unit testove, `auval` i `pluginval` i čuva gotove plugine kao artefakte.
+Workflow se pokreće **samo ručno**: GitHub → **Actions** → **Build VOCYRA** → **Run workflow**.
 
 ---
 
@@ -89,6 +91,14 @@ Za build koji ide korisnicima instalirajte pakete i ne koristite ove opcije.
 **Ostale opcije:** `-DVOCYRA_ENABLE_LTO=OFF` (brži razvojni build), `-DVOCYRA_COPY_PLUGINS=ON`
 (kopira plugine u korisničke foldere posle build-a).
 
+### Unit testovi
+
+```bash
+cmake -B build -DVOCYRA_BUILD_TESTS=ON
+cmake --build build --target VocyraTests
+./build/VocyraTests_artefacts/Release/VocyraTests     # (Xcode: build-mac/VocyraTests_artefacts/Release/VocyraTests)
+```
+
 ### Logo
 Logo nije bio u prilogu (oba priložena fajla su isti GUI koncept). Svoj originalni logo
 stavite kao **`Resources/logo.svg`** (preporučeno, oštar na svakoj skali) ili `Resources/logo.png`.
@@ -103,7 +113,7 @@ Dok ga nema, prikazuje se privremeni tekstualni znak „VOCYRA“.
 Source/
   Core/        Params (≈675 parametara, mod-matrix destinacije), MidiLearn, zajednički tipovi
   DSP/         PitchDetector (YIN), Psola (deljena analiza + shifteri), VoiceProcessor,
-               HarmonyEngine (8 glasova), Vocoder (Classic/Spectral/Formant), Effects (32 tipa, 8 slotova)
+               HarmonyEngine (8 glasova), Vocoder (Classic/Spectral/Formant), Effects (35 tipova, 8 slotova)
   Synth/       SynthEngine (4 engine-a, alokacija glasova, MPE), Formants, PhoneticArticulator,
                SharedSources (sample, live capture, spektralni snapshot)
   Sequencing/  Arpeggiator, PhraseSequencer, Modulation (LFO/ENV/Random/Step/Motion + 32-slot matrica)
@@ -114,6 +124,7 @@ Source/
 scripts/              build_macos.sh, sign_notarize_macos.sh, entitlements.plist
 .github/workflows/    CI build za macOS / Windows / Linux + auval / pluginval
 build-support/        X11 headeri za Linux okruženja bez -dev paketa
+Tests/                unit testovi (VocyraTests)
 docs/ARCHITECTURE.md  tehnička arhitektura, ograničenja i roadmap
 ```
 

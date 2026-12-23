@@ -19,6 +19,9 @@ class Vocoder
 public:
     explicit Vocoder (const Params& p);
 
+    static constexpr int spectralLatency = 1 << 10;   // STFT size of the Spectral mode (kN)
+    bool isSpectralActive() const noexcept;
+
     void prepare (double sampleRate, int maxBlock);
     void reset();
 

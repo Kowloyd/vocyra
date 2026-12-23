@@ -27,6 +27,10 @@
   od ≈3,6 perioda najnižeg glasa (≈50 ms na 44,1 kHz) i poravnava sve ostale putanje
   (synth magistrale, suvi ulaz) istim kašnjenjem. Synth (instrument) mod ne pokreće PSOLA
   i javlja latenciju 0. Promena moda menja prijavljenu latenciju, pa neki hostovi traže zaustavljen transport.
+* **Spectral vocoder** (STFT 1024) dodaje 1024 uzorka. Kad je uključen, ta latencija se dodaje prijavljenoj,
+  a sve ostale putanje miksera (glas, harmony, engine-i, suvi signal) kasne se za isto toliko, pa sve ostaje poravnato.
+* Efekti koji su po prirodi spektralni (Spectral Freeze, Spectral Delay) imaju sopstveno STFT kašnjenje
+  unutar efekta. To je deo zvuka efekta i ne prijavljuje se hostu. Oversampling distorzije (IIR) dodaje svega nekoliko uzoraka.
 
 ## 2. Moduli – šta je urađeno
 
@@ -49,11 +53,11 @@
 | Arpeggiator | 10 modova, 1/1–1/64 (+ triole), swing, gate, oktave 1–4, dužina, velocity, accent, probability, humanize, 1–32 koraka, hold/latch/retrigger, DAW sync, po koraku 12 traka (on, pitch, gate, vel, accent, vowel, formant, pan, breath, vibrato, send, prob), opcioni MIDI out |
 | Phrase sequencer | 32 koraka, promenljiva dužina koraka, note/rest/tie, slide, accent, probability, ratchet 1–4, skip, gate, vel, formant, pan, vokal, **slogovi BA…HO**, transpose, variation, reverse, MIDI trigger, randomize |
 | Fonetika | `PhoneticArticulator`: Klatt-ov parametarski model (okluzija, burst na mestu artikulacije, aspiracija, frikacija, nazalni murmur, formantni prelaz od lokusa). **Ovo je sintetička artikulacija, ne sinteza govora.** |
-| Efekti | 32 tipa: Compressor, Multiband, Limiter, Gate, De-esser, Param EQ, Resonant Filter, Formant EQ, Chorus, Flanger, Phaser, Ensemble, Tremolo, Auto-Pan, Room/Hall/Plate/Shimmer reverb, Convolution (korisnički IR), Stereo/Ping-Pong/Tape/Multi-Tap delay (sync), Saturation, Distortion, Bit Crusher, Ring Mod, Frequency Shifter (Hilbert), Glitch, Reverse, Granular FX, Spectral Freeze. Rutiranje Serial / Parallel / Hybrid (1–4 insert, 5–8 paralelni povrati). Promena tipa nikad ne alocira memoriju. |
+| Efekti | 35 tipova: Compressor, Multiband, Limiter, Gate, De-esser, Param EQ, Resonant Filter, Formant EQ, Chorus, Flanger, Phaser, Ensemble, Tremolo, Auto-Pan, Room/Hall/Plate/Shimmer reverb, Convolution (korisnički IR), Stereo/Ping-Pong/Tape/Multi-Tap delay (sync), Saturation, Distortion, Bit Crusher, Ring Mod, Frequency Shifter (Hilbert), Glitch, Reverse, Granular FX, Spectral Freeze, **Pitch Shifter** (±12 st, dvostruka rotirajuća glava), **Spectral Delay** (kašnjenje po frekvencijskom binu, tilt, feedback, damping), **Texture Generator** (harmonijski grain-ovi iz ulaza + vazdušni šum koji prati anvelopu). Saturation i Distortion rade sa **4x oversampling-om**. Novi tipovi su dodati na kraj liste, pa stari preseti ostaju ispravni. Rutiranje Serial / Parallel / Hybrid (1–4 insert, 5–8 paralelni povrati). Promena tipa nikad ne alocira memoriju. |
 | Modulacija | 4 LFO (7 oblika, sync), 2 ENV, Random, Step Seq (16), Arp i Phrase izvori, followers (envelope, pitch, formant), MPE, XY pad, 4 Motion krive. **32 slota** (izvor, destinacija, iznos, polaritet, kriva, on). Prikaz aktivnosti po slotu i prsten oko modulisanog dugmeta. 40 destinacija. |
 | Vocal Motion | 4 programabilne krive (do 16 tačaka, DAW sync, 1–16 taktova) mapirane na formant, vibrato, visinu, artikulaciju, stereo, breath i dinamiku |
 | Note Editor | Transfer (snimanje sinhronizovano sa hostom) ili import fajla. Offline YIN analiza, segmentacija nota, vibrato, drift i formant statistika. Blob prikaz i kriva visine. Select/move/resize, split, join, delete (mute), kvantizacija visine i vremena, auto-correct, drift/modulation/formant/transition/gain po noti. Undo/redo, A/B, audio→MIDI export. Nedestruktivni offline PSOLA render sa time-map-om (pitch + time stretch) u pozadinskoj niti. Take se čuva kao FLAC, a stanje čuva referencu i edit-e (upozorenje ako fajl nedostaje). |
-| Preseti | factory banka + user banka (`Documents/VOCYRA/User Presets`), kategorije, pretraga, favoriti, Save/Save As/Rename/Delete (u kantu), import/export, verzija formata i migracija, reference na sample/IR i upozorenje kad nedostaju |
+| Preseti | factory banka + user banka (`Documents/VOCYRA/User Presets`), kategorije, pretraga, favoriti, Save/Save As/Rename/Delete (u kantu), import/export, verzija formata i migracija, reference na sample/IR i upozorenje kad nedostaju. **Preview:** jedan klik privremeno učitava preset (uz opcioni audition akord), a Close ili klik van prozora vraća prethodni zvuk ako preset nije potvrđen sa Load. Preseti čuvaju samo zvuk, bez Note Editor take-a i veličine prozora. |
 | GUI | 1200×850 dizajnerska površina, uniformno skaliranje 50–150 % (resizable, fiksni odnos stranica, vektorsko crtanje), 9 tabova, preset bar, LED meterbridge, XY pad, tooltips, MIDI learn meni (desni klik na dugme) |
 
 ## 3. Iskrena ograničenja i otvorene stavke
@@ -74,11 +78,10 @@
 6. **Fonetika:** Klatt-ov model daje prepoznatljive napade slogova, ali ne razumljiv govor.
    Za realne suglasnike preporučeni su snimljeni fonemi preko Granular engine-a (asset paket).
 7. **MIDI out:** radi u VST3 i Standalone. AU instrumenti i neki hostovi ne prosleđuju MIDI iz plugina.
-8. Spectral vocoder dodaje 1024 uzorka koji nisu prijavljeni hostu. Classic i Formant mod nemaju dodatnu latenciju.
-9. Nema oversampling-a za distorziju i saturaciju (planirano: `juce::dsp::Oversampling` 2x/4x po slotu).
-10. U specifikaciji nisu posebno pokriveni Spectral Delay, Texture Generator i zaseban Pitch Shifter FX.
-    Granular FX (sa pitch-om) i Spectral Freeze pokrivaju deo toga.
-11. Dokument specifikacije se prekida u sekciji 16 („Factory presets…“). Ako postoje sekcije posle toga, nisu obrađene.
+8. Dokument specifikacije se prekida u sekciji 16 („Factory presets…“). Ako postoje sekcije posle toga, nisu obrađene.
+9. **Logo** nije isporučen. Dok se ne postavi `Resources/logo.svg` (ili `.png`), GUI prikazuje tekstualni znak.
+10. **Dopune iz poslednje runde** (Pitch Shifter, Spectral Delay, Texture Generator, oversampling, kompenzacija latencije
+    vocodera, preview preseta, testovi) **nisu kompajlirane**. Prvi build ih mora proveriti.
 
 ## 4. Thread-safety pravila
 
@@ -89,9 +92,10 @@
 
 ## 5. Sledeći koraci (predlog)
 
-1. Prvi build na sve tri platforme, ispravke kompajlera, `pluginval` (strictness 10) za VST3/AU.
-2. DSP testovi (Catch2 / juce::UnitTest): YIN tačnost na sintetičkim tonovima, PSOLA ratio/formant,
-   alokacija glasova, kvantizacija skale, determinizam sekvencera, round-trip stanja.
+1. Build na sve tri platforme (CI workflow, ručno pokretanje), ispravke kompajlera, `pluginval` i `auval`.
+2. Pokretanje unit testova (`Tests/VocyraTests.cpp`, opcija `VOCYRA_BUILD_TESTS`). Pokrivaju ID-jeve parametara i preseta,
+   skale, YIN, PSOLA odnos visine, svih 35 efekata (stabilnost), sva 4 engine-a, 3 moda vocodera, arp, phrase,
+   mod matricu i Note Editor (segmentacija + render). Round-trip stanja procesora još nije pokriven.
 3. Profilisanje CPU budžeta i kalibracija cena engine-a.
 4. Zvučni dizajn ostatka factory banke i fonemski asset paket.
 5. ARA i polifona analiza kao zasebne faze.

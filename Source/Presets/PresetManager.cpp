@@ -59,6 +59,7 @@ juce::Array<int> PresetManager::filter (const juce::String& search, const juce::
 juce::ValueTree PresetManager::wrap (const juce::String& name, const juce::String& category) const
 {
     auto state = getState();
+    stripSessionData (state);
     juce::ValueTree info (ids::presetInfo);
     info.setProperty ("name", name, nullptr);
     info.setProperty ("category", category, nullptr);
@@ -81,6 +82,15 @@ void PresetManager::checkAssets (const juce::ValueTree& state)
     }
 }
 
+void PresetManager::stripSessionData (juce::ValueTree& state)
+{
+    // A preset is a sound, not a session: never carry the note-editor take or the window size.
+    auto extra = state.getChildWithName (ids::extra);
+    if (! extra.isValid()) return;
+    extra.removeChild (extra.getChildWithName (ids::editor), nullptr);
+    extra.removeChild (extra.getChildWithName (ids::ui), nullptr);
+}
+
 bool PresetManager::load (int index)
 {
     if (! juce::isPositiveAndBelow (index, presets.size())) return false;
@@ -97,6 +107,7 @@ bool PresetManager::load (int index)
         if (xml == nullptr) { lastWarning = "Could not read " + p.file.getFileName(); return false; }
         auto state = juce::ValueTree::fromXml (*xml);
         migrate (state);
+        stripSessionData (state);   // presets saved by older builds may still contain a take
         checkAssets (state);
         setState (state);
     }
