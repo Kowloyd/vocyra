@@ -4,10 +4,17 @@ name: Build VOCYRA
 # (Automatic builds on push / pull request are intentionally disabled.)
 on:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: "Platform to build"
+        type: choice
+        options: [all, macos, windows, linux]
+        default: all
 
 jobs:
   macos:
     name: macOS (Universal AU / VST3 / Standalone)
+    if: inputs.platform == 'all' || inputs.platform == 'macos'
     runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
@@ -50,13 +57,26 @@ jobs:
 
   windows:
     name: Windows (VST3 / Standalone)
+    if: inputs.platform == 'all' || inputs.platform == 'windows'
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
-      - run: cmake -B build -G "Visual Studio 17 2022" -A x64 -DVOCYRA_BUILD_TESTS=ON
-      - run: cmake --build build --config Release --parallel 4
+      - name: Configure (Visual Studio 2022, x64)
+        run: cmake -B build -G "Visual Studio 17 2022" -A x64 -DVOCYRA_BUILD_TESTS=ON
+      - name: Build
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake --build build --config Release --parallel 4 -- /nologo /verbosity:minimal 2>&1 | tee build-windows.log
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-windows
+          path: build-windows.log
       - name: Unit tests
-        run: build/VocyraTests_artefacts/Release/VocyraTests.exe
+        shell: bash
+        run: ./build/VocyraTests_artefacts/Release/VocyraTests.exe
       - name: pluginval (VST3)
         shell: bash
         run: |
@@ -73,6 +93,7 @@ jobs:
 
   linux:
     name: Linux (VST3 / LV2 / Standalone)
+    if: inputs.platform == 'all' || inputs.platform == 'linux'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
