@@ -403,10 +403,16 @@ static VocoderTests    vocoderTests;
 static SequencerTests  sequencerTests;
 static EditorTests     editorTests;
 
+// Prints test messages to stdout on every platform (JUCE's default logs to the debugger on Windows)
+struct ConsoleRunner : juce::UnitTestRunner
+{
+    void logMessage (const juce::String& message) override { std::cout << message << std::endl; }
+};
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI init;
-    juce::UnitTestRunner runner;
+    ConsoleRunner runner;
     runner.setAssertOnFailure (false);
     runner.runTestsInCategory ("VOCYRA");
     int failures = 0;

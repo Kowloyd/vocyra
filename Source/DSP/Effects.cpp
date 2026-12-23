@@ -433,7 +433,7 @@ void FxUnit::delays (float* l, float* r, int n, int type, const float* p, double
         reverb.setParameters (rp);
 
         const float pre = t == FxType::ShimmerReverb ? 0.0f : p[3] * 0.002f * (float) sr;
-        const float shimmer = t == FxType::ShimmerReverb ? p[1] * 0.006f : 0.0f;
+        const float shimmer = t == FxType::ShimmerReverb ? p[1] * 0.0035f : 0.0f;   // feedback amount (max 0.35)
         const float W = 2048.0f;
         for (int i = 0; i < n; ++i)
         {
@@ -447,12 +447,13 @@ void FxUnit::delays (float* l, float* r, int n, int type, const float* p, double
                 const float w1 = 1.0f - std::abs (shimmerPh * 2.0f - 1.0f), w2 = 1.0f - std::abs (ph2 * 2.0f - 1.0f);
                 const float sl = shimmerDl[0].read ((1.0f - shimmerPh) * W) * w1 + shimmerDl[0].read ((1.0f - ph2) * W) * w2;
                 const float sr_ = shimmerDl[1].read ((1.0f - shimmerPh) * W) * w1 + shimmerDl[1].read ((1.0f - ph2) * W) * w2;
-                il += sl * shimmer; ir += sr_ * shimmer;
+                // soft-limited injection keeps the reverb -> octave-up -> reverb loop stable at any setting
+                il += softClip (sl * shimmer); ir += softClip (sr_ * shimmer);
             }
             l[i] = il; r[i] = ir;
         }
         reverb.processStereo (l, r, n);
-        if (shimmer > 0.0f) for (int i = 0; i < n; ++i) { shimmerDl[0].push (l[i]); shimmerDl[1].push (r[i]); }
+        if (shimmer > 0.0f) for (int i = 0; i < n; ++i) { shimmerDl[0].push (softClip (l[i] * 0.5f)); shimmerDl[1].push (softClip (r[i] * 0.5f)); }
         return;
     }
     if (t == FxType::Convolution)
