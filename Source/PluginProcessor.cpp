@@ -190,7 +190,12 @@ void VocyraProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     held.reserve (128);
     meterSmoothL.setTime (300.0f, sr / kChunk);
     meterSmoothR.setTime (300.0f, sr / kChunk);
-    lastMode = -1;
+    // Report the latency before the first block: hosts read it right after prepareToPlay.
+    lastMode = params.idx (*hMode);
+    baseLatency = lastMode == 1 ? 0 : voice.latencySamples();
+    extraLatency = vocoder.isSpectralActive() ? dsp::Vocoder::spectralLatency : 0;
+    currentLatency = baseLatency + extraLatency;
+    setLatencySamples (currentLatency);
 }
 
 seq::BlockTime VocyraProcessor::readPlayHead (int)
@@ -731,7 +736,20 @@ void VocyraProcessor::applyFullState (const juce::ValueTree& stateIn)
     if (! state.hasType (ids::root)) return;
     PresetManager::migrate (state);
 
-    if (auto p = state.getChildWithName (apvts.state.getType()); p.isValid()) apvts.replaceState (p);
+    if (auto p = state.getChildWithName (apvts.state.getType()); p.isValid())
+    {
+        apvts.replaceState (p);
+        // APVTS skips a parameter whose stored value equals its cached (rounded) value. A bool or choice
+        // left at an in-between normalised value (e.g. 0.38 set by a host) would then not be restored,
+        // so every parameter is snapped explicitly to its stored value.
+        for (auto* ap : getParameters())
+            if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (ap))
+                if (auto* raw = apvts.getRawParameterValue (rp->getParameterID()))
+                {
+                    const float target = rp->convertTo0to1 (raw->load());
+                    if (std::abs (rp->getValue() - target) > 1.0e-6f) rp->setValueNotifyingHost (target);
+                }
+    }
     const auto extra = state.getChildWithName (ids::extra);
     if (auto a = extra.getChildWithName (ids::arpSteps); a.isValid()) arp.pattern.publish (arpFromTree (a));
     if (auto p = extra.getChildWithName (ids::phraseSteps); p.isValid()) phrase.pattern.publish (phraseFromTree (p));
