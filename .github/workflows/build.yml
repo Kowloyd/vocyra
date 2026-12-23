@@ -67,7 +67,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cmake --build build --config Release --parallel 4 -- /nologo /verbosity:minimal 2>&1 | tee build-windows.log
+          cmake --build build --config Release --parallel 4 -- -nologo -verbosity:minimal 2>&1 | tee build-windows.log
       - name: Upload build log
         if: always()
         uses: actions/upload-artifact@v4
